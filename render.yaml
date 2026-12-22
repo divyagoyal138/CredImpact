@@ -9,27 +9,25 @@ services:
       - key: NEXT_PUBLIC_API_BASE_URL
         sync: false
 
-  # Flask Backend Web Service
+  # Flask Backend Web Service (Python 3.12.8 + Gunicorn)
   - type: web
     name: credimpact-backend
     env: python
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --timeout 120
     envVars:
       - key: PYTHON_VERSION
-        value: "3.11.9"
-      - key: DB_HOST
+        value: "3.12.8"
+      - key: DATABASE_URL
         sync: false
-      - key: DB_NAME
-        sync: false
-      - key: DB_USER
-        sync: false
-      - key: DB_PASSWORD
-        sync: false
-      - key: DB_PORT
-        value: "5432"
+      - key: DB_SSLMODE
+        value: require
       - key: JWT_SECRET
         generateValue: true
       - key: FRONTEND_URL
         sync: false
+      - key: TWOFACTOR_API_KEY
+        sync: false
+      - key: ALLOW_SCHEMA_INIT
+        value: "false"

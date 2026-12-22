@@ -27,18 +27,18 @@ The CredImpact backend is a lightweight Python Flask server providing RESTful en
 
 4. Configure Environment Variables (`backend/.env`):
    ```env
-   DB_HOST=localhost
-   DB_NAME=credimpact
-   DB_USER=postgres
-   DB_PASSWORD=your_postgres_password
-   DB_PORT=5432
-   JWT_SECRET=credimpact_jwt_secret_key_prod_2026
+   DATABASE_URL=postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require
+   JWT_SECRET=your_jwt_secret
    TWOFACTOR_API_KEY=your_2factor_api_key
+   FRONTEND_URL=http://localhost:3000
+   ALLOW_SCHEMA_INIT=false
    ```
 
-5. Initialize Database Schema & Seed Data:
+   On Render, set `DATABASE_URL` to your Neon connection string. Do not run `schema.sql` against Neon if it already has live data. The app does not apply schema or seed data on startup.
+
+5. Local-only schema setup (empty database only — never against Neon production):
    ```bash
-   psql -U postgres -d credimpact -f schema.sql
+   psql "$DATABASE_URL" -f schema.sql
    ```
 
 6. Start Flask Development Server:
@@ -46,6 +46,11 @@ The CredImpact backend is a lightweight Python Flask server providing RESTful en
    python app.py
    ```
    Backend listens at `http://localhost:5000`.
+
+   Render start command (from `backend/`):
+   ```bash
+   gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --timeout 120
+   ```
 
 ---
 

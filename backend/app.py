@@ -17,11 +17,26 @@ load_dotenv()
 
 app = Flask(__name__)
 
-# CORS configuration
-frontend_url = os.getenv('FRONTEND_URL')
-if frontend_url:
-    allowed_origins = [origin.strip() for origin in frontend_url.split(',') if origin.strip()]
-    CORS(app, origins=allowed_origins, supports_credentials=True)
+# CORS: FRONTEND_URL is a comma-separated list of allowed origins (e.g. Vercel URL).
+# Production/Render requires FRONTEND_URL so the browser can call this API with credentials.
+_is_production = bool(os.getenv('RENDER') or os.getenv('FLASK_ENV') == 'production')
+_frontend_url = os.getenv('FRONTEND_URL', '')
+allowed_origins = [origin.strip() for origin in _frontend_url.split(',') if origin.strip()]
+if not _is_production:
+    for _local_origin in ('http://localhost:3000', 'http://127.0.0.1:3000'):
+        if _local_origin not in allowed_origins:
+            allowed_origins.append(_local_origin)
+
+_cors_kwargs = {
+    'supports_credentials': True,
+    'allow_headers': ['Content-Type', 'Authorization'],
+    'methods': ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+}
+if allowed_origins:
+    CORS(app, origins=allowed_origins, **_cors_kwargs)
+elif _is_production:
+    print('WARNING: FRONTEND_URL is not set. Set it to your Vercel origin so the browser can call this API.')
+    CORS(app, origins=[], **_cors_kwargs)
 else:
     CORS(app)
 
@@ -43,18 +58,25 @@ def _clean_env(key, default=''):
 
 def _resolve_sslmode(host, url_ssl=None, env_ssl=None):
     """
-    Render External hosts (*.render.com) need TLS.
-    Internal hosts (e.g. dpg-xxxxx-a) fail if sslmode=require is forced.
+    Neon and Render external hosts need TLS.
+    Internal Render hosts (e.g. dpg-xxxxx-a) fail if sslmode=require is forced.
     """
-    host = host or ''
-    is_external_render = 'render.com' in host
+    host = (host or '').lower()
     if url_ssl:
         return url_ssl
-    if is_external_render:
-        return env_ssl or 'require'
-    if env_ssl and env_ssl.lower() in ('disable', 'allow', 'prefer'):
+    if env_ssl:
         return env_ssl
+    if 'neon.tech' in host or 'render.com' in host:
+        return 'require'
     return None
+
+
+def _should_retry_without_ssl(host):
+    """Do not drop TLS for Neon or other public cloud hosts that require it."""
+    host = (host or '').lower()
+    if 'neon.tech' in host or 'render.com' in host:
+        return False
+    return True
 
 
 def get_db_connection():
@@ -87,7 +109,7 @@ def get_db_connection():
         try:
             return psycopg2.connect(**connect_kwargs)
         except psycopg2.OperationalError as err:
-            if 'sslmode' in connect_kwargs:
+            if 'sslmode' in connect_kwargs and _should_retry_without_ssl(parsed.hostname):
                 print(f"DB connect with sslmode={sslmode} failed, retrying without sslmode: {err}")
                 connect_kwargs.pop('sslmode', None)
                 return psycopg2.connect(**connect_kwargs)
@@ -119,7 +141,7 @@ def get_db_connection():
     try:
         return psycopg2.connect(**connect_kwargs)
     except psycopg2.OperationalError as err:
-        if 'sslmode' in connect_kwargs:
+        if 'sslmode' in connect_kwargs and _should_retry_without_ssl(host):
             connect_kwargs.pop('sslmode', None)
             return psycopg2.connect(**connect_kwargs)
         raise
@@ -222,9 +244,14 @@ def send_2factor_otp(phone_number, otp_code):
 
 def init_db_schema():
     """
-    Automatically reads schema.sql and executes it against PostgreSQL to create 
-    missing tables, add missing columns, and insert initial seed data.
+    Optional local-only helper. Never run this against the Neon production
+    database: schema.sql includes seed INSERTs that can overwrite records.
+    Disabled unless ALLOW_SCHEMA_INIT=true.
     """
+    if os.getenv('ALLOW_SCHEMA_INIT', '').lower() not in ('1', 'true', 'yes'):
+        print("Schema initialization skipped (ALLOW_SCHEMA_INIT is not enabled)")
+        return False, "Schema initialization is disabled. The existing database is left unchanged."
+
     schema_path = os.path.join(os.path.dirname(__file__), 'schema.sql')
     if not os.path.exists(schema_path):
         print("Schema file not found at", schema_path)
@@ -246,12 +273,7 @@ def init_db_schema():
         return False, str(e)
 
 
-# Initialize DB schema on module startup if database is available
-try:
-    init_db_schema()
-except Exception as _init_err:
-    print("Startup schema initialization attempt:", _init_err)
-
+# Do not run schema.sql on import/startup. Neon already has live data.
 
 # ---------------------------------------------------------
 # Authentication & Health Routes
@@ -260,9 +282,9 @@ except Exception as _init_err:
 @app.route('/api/init-db', methods=['POST', 'GET'])
 def trigger_init_db():
     success, msg = init_db_schema()
-    if success:
-        return jsonify({'ok': True, 'message': 'Database tables created and seeded successfully'}), 200
-    return jsonify({'ok': False, 'error': msg}), 500
+    if not success:
+        return jsonify({'ok': False, 'error': msg}), 403
+    return jsonify({'ok': True, 'message': 'Database tables created and seeded successfully'}), 200
 
 
 @app.route('/api/health', methods=['GET'])
@@ -287,9 +309,6 @@ def health():
         has_student, has_admin = cur.fetchone()
         cur.close()
         conn.close()
-
-        if not (has_student and has_admin):
-            init_db_schema()
 
         return jsonify({
             'ok': True,
@@ -337,32 +356,17 @@ def verify_college():
     try:
         college = _do_query()
     except (psycopg2.errors.UndefinedTable, psycopg2.errors.UndefinedColumn) as e:
-        print("DB Error verify_college (missing table/column), attempting auto-init:", e)
-        init_db_schema()
-        try:
-            college = _do_query()
-        except Exception as retry_e:
-            print("Retry verify_college failed:", retry_e)
-            return jsonify({
-                'exists': False,
-                'message': 'Database tables are missing and auto-initialization failed.'
-            }), 500
+        print("DB Error verify_college (missing table/column):", e)
+        return jsonify({
+            'exists': False,
+            'message': 'Database tables are missing. Auto-initialization is disabled to protect existing data.'
+        }), 500
     except psycopg2.OperationalError as e:
         print("DB Error verify_college (connection):", e)
         return jsonify({'exists': False, 'message': 'Database connection error during college verification'}), 500
     except Exception as e:
         print("DB Error verify_college:", type(e).__name__, e)
-        # Check if error message indicates missing table/column
-        err_str = str(e).lower()
-        if 'does not exist' in err_str or 'undefinedtable' in err_str or 'undefinedcolumn' in err_str:
-            init_db_schema()
-            try:
-                college = _do_query()
-            except Exception as retry_e:
-                print("Retry verify_college failed:", retry_e)
-                return jsonify({'exists': False, 'message': 'Database error during college verification'}), 500
-        else:
-            return jsonify({'exists': False, 'message': 'Database error during college verification'}), 500
+        return jsonify({'exists': False, 'message': 'Database error during college verification'}), 500
 
     if college:
         return jsonify({
