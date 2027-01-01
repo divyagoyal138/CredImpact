@@ -1,3 +1,36 @@
+# ------------------------------------------------------------
+# Local Setup Commands (when moving to a new device)
+# ------------------------------------------------------------
+# 1. Backend (Windows PowerShell) — recommended Python 3.12.8:
+#    cd backend
+#    python -m venv .venv
+#    .\.venv\Scripts\Activate.ps1
+#    python -m pip install --upgrade pip
+#    pip install -r requirements.txt
+#    python app.py
+#
+#    Note: If the new device only has Python 3.14 on Windows,
+#    psycopg2-binary==2.9.9 has no prebuilt wheel and may fail.
+#    Install dependencies with a newer psycopg2-binary instead:
+#    pip install Flask==3.0.0 "psycopg2-binary>=2.9.11" python-dotenv==1.0.0 flask-cors==4.0.0 werkzeug==3.0.1 PyJWT==2.8.0 gunicorn==21.2.0
+#
+# 2. Backend (macOS / Linux):
+#    cd backend
+#    python3 -m venv .venv
+#    source .venv/bin/activate
+#    python -m pip install --upgrade pip
+#    pip install -r requirements.txt
+#    python app.py
+#
+# 3. Environment file:
+#    Copy backend/.env.example to backend/.env and fill in DB,
+#    JWT_SECRET, TWOFACTOR_API_KEY, and OPENAI_API_KEY values.
+#
+# 4. Frontend (run from project root):
+#    pnpm install   (or: npm install)
+#    pnpm dev       (or: npm run dev)
+# ------------------------------------------------------------
+
 Flask==3.0.0
 psycopg2-binary==2.9.9
 python-dotenv==1.0.0

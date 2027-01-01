@@ -3,6 +3,7 @@ import datetime
 import random
 import json
 import urllib.request
+import urllib.error
 import functools
 from urllib.parse import parse_qs, unquote, urlparse
 import jwt
@@ -1689,6 +1690,438 @@ def send_chat_message():
         'message': 'Message sent successfully',
         'chatMessage': msg_obj
     }), 201
+
+
+# ---------------------------------------------------------
+# Student Reports & AI Report Writer
+# ---------------------------------------------------------
+
+def _serialize_report(row, task_title=None):
+    return {
+        'reportId': row['reportid'],
+        'studentId': row['studentid'],
+        'taskId': row['taskid'],
+        'title': row['title'],
+        'content': row['content'],
+        'taskTitle': task_title if task_title is not None else row.get('tasktitle'),
+        'createdAt': format_date(row.get('createdat')),
+        'updatedAt': format_date(row.get('updatedat')),
+    }
+
+
+def _parse_optional_task_id(raw_value):
+    if raw_value is None or raw_value == '':
+        return None, None
+    if isinstance(raw_value, bool):
+        return None, 'taskId must be a valid integer'
+    try:
+        task_id = int(raw_value)
+    except (TypeError, ValueError):
+        return None, 'taskId must be a valid integer'
+    if task_id <= 0:
+        return None, 'taskId must be a positive integer'
+    return task_id, None
+
+
+def _is_student_owner(auth_user, student_id):
+    return (
+        auth_user
+        and auth_user.get('role') == 'student'
+        and str(auth_user.get('uid') or '').strip().upper() == str(student_id or '').strip().upper()
+    )
+
+
+def _fetch_task_by_id(cur, task_id):
+    cur.execute(
+        '''
+        SELECT taskid, title, description, creditcoins, deadline, status, department, category
+        FROM Task
+        WHERE taskid = %s
+        ''',
+        (task_id,)
+    )
+    return cur.fetchone()
+
+
+def _call_openai_report_writer(instructions, title=None, task_row=None):
+    api_key = _clean_env('OPENAI_API_KEY')
+    if not api_key or api_key.startswith('your_'):
+        return None, (
+            'AI Report Writer is not configured. Set OPENAI_API_KEY in backend/.env on the server to enable report generation.',
+            503
+        )
+
+    model = _clean_env('OPENAI_MODEL', 'gpt-4o-mini') or 'gpt-4o-mini'
+
+    system_prompt = (
+        "You are an academic and campus-activity report writing assistant for CredImpact students. "
+        "Write a clear, well-structured, professional report in plain text using the student's notes "
+        "and optional task context. Organize the report with concise section headings (for example: "
+        "Overview, Key Contributions, Outcomes, and Reflection/Next Steps) only where supported by the input. "
+        "Do not invent metrics, dates, names, or accomplishments that are not provided in the notes or task context."
+    )
+
+    user_parts = []
+    if title:
+        user_parts.append(f"Report Title: {title}")
+    if task_row:
+        task_lines = [f"Task Title: {task_row.get('title') or ''}"]
+        if task_row.get('description'):
+            task_lines.append(f"Task Description: {task_row['description']}")
+        if task_row.get('department'):
+            task_lines.append(f"Department: {task_row['department']}")
+        if task_row.get('category'):
+            task_lines.append(f"Category: {task_row['category']}")
+        if task_row.get('creditcoins') is not None:
+            task_lines.append(f"Credit Coins: {task_row['creditcoins']} CC")
+        if task_row.get('deadline'):
+            task_lines.append(f"Deadline: {format_date(task_row['deadline'])}")
+        if task_row.get('status'):
+            task_lines.append(f"Task Status: {task_row['status']}")
+        user_parts.append("Related Task Context:\n" + "\n".join(task_lines))
+
+    user_parts.append(f"Student Notes / Bullet Points / Instructions:\n{instructions}")
+    user_parts.append(
+        "Generate a polished draft report ready for the student to review, edit, and save. "
+        "Avoid Markdown bold/heading symbols like ### or ** so it reads cleanly inside a plain textarea."
+    )
+
+    payload = json.dumps({
+        'model': model,
+        'messages': [
+            {'role': 'system', 'content': system_prompt},
+            {'role': 'user', 'content': "\n\n".join(user_parts)},
+        ],
+        'temperature': 0.4,
+        'max_tokens': 900,
+    }).encode('utf-8')
+
+    req = urllib.request.Request(
+        'https://api.openai.com/v1/chat/completions',
+        data=payload,
+        headers={
+            'Authorization': f'Bearer {api_key}',
+            'Content-Type': 'application/json',
+        },
+        method='POST',
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            body = json.loads(response.read().decode('utf-8'))
+        choices = body.get('choices') or []
+        if not choices or not choices[0].get('message', {}).get('content'):
+            return None, ('OpenAI returned an empty response. Please try again.', 502)
+        draft = choices[0]['message']['content'].strip()
+        return {'content': draft, 'draft': draft, 'model': body.get('model') or model}, None
+    except urllib.error.HTTPError as e:
+        err_msg = 'OpenAI API request failed.'
+        try:
+            err_body = json.loads(e.read().decode('utf-8'))
+            api_err = err_body.get('error', {}).get('message')
+            if api_err:
+                err_msg = f'OpenAI API error: {api_err}'
+        except Exception:
+            pass
+        print("OpenAI HTTP Error:", e.code)
+        status_code = 502 if e.code >= 500 else (401 if e.code == 401 else 502)
+        if e.code == 429:
+            status_code = 429
+            err_msg = 'OpenAI rate limit or quota exceeded. Please try again shortly.'
+        elif e.code == 401:
+            err_msg = 'OpenAI API key was rejected. Please verify OPENAI_API_KEY on the server.'
+        return None, (err_msg, status_code)
+    except Exception as e:
+        print("OpenAI Request Exception:", type(e).__name__, e)
+        return None, ('Failed to reach OpenAI service. Please try again later.', 502)
+
+
+@app.route('/api/reports/student/<student_id>', methods=['GET'])
+@require_auth
+def get_student_reports(auth_user, student_id):
+    if auth_user.get('role') != 'student':
+        return jsonify({'message': 'Only students can access their reports'}), 403
+    if not _is_student_owner(auth_user, student_id):
+        return jsonify({'message': 'You are not authorized to view another student\'s reports'}), 403
+
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+        cur.execute(
+            '''
+            SELECT r.reportid, r.studentid, r.taskid, r.title, r.content,
+                   r.createdat, r.updatedat, t.title AS tasktitle
+            FROM Reports r
+            LEFT JOIN Task t ON r.taskid = t.taskid
+            WHERE UPPER(r.studentid) = UPPER(%s)
+            ORDER BY r.updatedat DESC, r.reportid DESC
+            ''',
+            (student_id,)
+        )
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+        return jsonify([_serialize_report(r) for r in rows]), 200
+    except Exception as e:
+        print("DB Error get_student_reports:", type(e).__name__, e)
+        return jsonify({'message': 'Failed to load reports'}), 500
+
+
+@app.route('/api/reports/<int:report_id>', methods=['GET'])
+@require_auth
+def get_single_report(auth_user, report_id):
+    if auth_user.get('role') != 'student':
+        return jsonify({'message': 'Only students can access their reports'}), 403
+
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+        cur.execute(
+            '''
+            SELECT r.reportid, r.studentid, r.taskid, r.title, r.content,
+                   r.createdat, r.updatedat, t.title AS tasktitle
+            FROM Reports r
+            LEFT JOIN Task t ON r.taskid = t.taskid
+            WHERE r.reportid = %s
+            ''',
+            (report_id,)
+        )
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+
+        if not row:
+            return jsonify({'message': 'Report not found'}), 404
+        if not _is_student_owner(auth_user, row['studentid']):
+            return jsonify({'message': 'You are not authorized to view this report'}), 403
+
+        return jsonify(_serialize_report(row)), 200
+    except Exception as e:
+        print("DB Error get_single_report:", type(e).__name__, e)
+        return jsonify({'message': 'Failed to load report'}), 500
+
+
+@app.route('/api/reports', methods=['POST'])
+@require_auth
+def create_report(auth_user):
+    if auth_user.get('role') != 'student':
+        return jsonify({'message': 'Only students can create reports'}), 403
+
+    data = request.json or {}
+    title = str(data.get('title') or '').strip()
+    content = str(data.get('content') or '').strip()
+    task_id, task_err = _parse_optional_task_id(data.get('taskId'))
+
+    if task_err:
+        return jsonify({'message': task_err}), 400
+    if not title:
+        return jsonify({'message': 'Report title is required'}), 400
+    if len(title) > 255:
+        return jsonify({'message': 'Report title must be 255 characters or fewer'}), 400
+    if not content:
+        return jsonify({'message': 'Report content is required'}), 400
+
+    auth_uid = str(auth_user.get('uid') or '').strip()
+    if not auth_uid:
+        return jsonify({'message': 'Authenticated student ID is missing'}), 401
+
+    conn = None
+    cur = None
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+
+        cur.execute('SELECT studentid FROM Student WHERE UPPER(studentid) = UPPER(%s)', (auth_uid,))
+        student_row = cur.fetchone()
+        if not student_row:
+            return jsonify({'message': 'Student account not found'}), 404
+
+        canonical_student_id = student_row['studentid']
+        task_title = None
+        if task_id is not None:
+            task_row = _fetch_task_by_id(cur, task_id)
+            if not task_row:
+                return jsonify({'message': 'Selected task not found'}), 404
+            task_title = task_row['title']
+
+        cur.execute(
+            '''
+            INSERT INTO Reports (studentid, taskid, title, content, createdat, updatedat)
+            VALUES (%s, %s, %s, %s, NOW(), NOW())
+            RETURNING reportid, studentid, taskid, title, content, createdat, updatedat
+            ''',
+            (canonical_student_id, task_id, title, content)
+        )
+        created = cur.fetchone()
+        conn.commit()
+        return jsonify(_serialize_report(created, task_title=task_title)), 201
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        print("DB Error create_report:", type(e).__name__, e)
+        return jsonify({'message': 'Failed to create report'}), 500
+    finally:
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
+
+@app.route('/api/reports/<int:report_id>', methods=['PUT'])
+@require_auth
+def update_report(auth_user, report_id):
+    if auth_user.get('role') != 'student':
+        return jsonify({'message': 'Only students can edit their reports'}), 403
+
+    data = request.json or {}
+    title = str(data.get('title') or '').strip()
+    content = str(data.get('content') or '').strip()
+
+    if not title:
+        return jsonify({'message': 'Report title is required'}), 400
+    if len(title) > 255:
+        return jsonify({'message': 'Report title must be 255 characters or fewer'}), 400
+    if not content:
+        return jsonify({'message': 'Report content is required'}), 400
+
+    has_task_id = 'taskId' in data
+    task_id = None
+    if has_task_id:
+        task_id, task_err = _parse_optional_task_id(data.get('taskId'))
+        if task_err:
+            return jsonify({'message': task_err}), 400
+
+    conn = None
+    cur = None
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+
+        cur.execute('SELECT reportid, studentid, taskid FROM Reports WHERE reportid = %s', (report_id,))
+        existing = cur.fetchone()
+        if not existing:
+            return jsonify({'message': 'Report not found'}), 404
+        if not _is_student_owner(auth_user, existing['studentid']):
+            return jsonify({'message': 'You are not authorized to edit this report'}), 403
+
+        next_task_id = task_id if has_task_id else existing['taskid']
+        task_title = None
+        if next_task_id is not None:
+            task_row = _fetch_task_by_id(cur, next_task_id)
+            if not task_row:
+                return jsonify({'message': 'Selected task not found'}), 404
+            task_title = task_row['title']
+
+        cur.execute(
+            '''
+            UPDATE Reports
+            SET title = %s, content = %s, taskid = %s, updatedat = NOW()
+            WHERE reportid = %s
+            RETURNING reportid, studentid, taskid, title, content, createdat, updatedat
+            ''',
+            (title, content, next_task_id, report_id)
+        )
+        updated = cur.fetchone()
+        conn.commit()
+        return jsonify(_serialize_report(updated, task_title=task_title)), 200
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        print("DB Error update_report:", type(e).__name__, e)
+        return jsonify({'message': 'Failed to update report'}), 500
+    finally:
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
+
+@app.route('/api/reports/<int:report_id>', methods=['DELETE'])
+@require_auth
+def delete_report(auth_user, report_id):
+    if auth_user.get('role') != 'student':
+        return jsonify({'message': 'Only students can delete their reports'}), 403
+
+    conn = None
+    cur = None
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+
+        cur.execute('SELECT reportid, studentid FROM Reports WHERE reportid = %s', (report_id,))
+        existing = cur.fetchone()
+        if not existing:
+            return jsonify({'message': 'Report not found'}), 404
+        if not _is_student_owner(auth_user, existing['studentid']):
+            return jsonify({'message': 'You are not authorized to delete this report'}), 403
+
+        cur.execute('DELETE FROM Reports WHERE reportid = %s', (report_id,))
+        conn.commit()
+        return jsonify({
+            'success': True,
+            'message': 'Report deleted successfully',
+            'reportId': report_id,
+        }), 200
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        print("DB Error delete_report:", type(e).__name__, e)
+        return jsonify({'message': 'Failed to delete report'}), 500
+    finally:
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
+
+@app.route('/api/reports/generate', methods=['POST'])
+@require_auth
+def generate_report_draft(auth_user):
+    if auth_user.get('role') != 'student':
+        return jsonify({'message': 'Only students can generate report drafts'}), 403
+
+    data = request.json or {}
+    instructions = str(data.get('instructions') or '').strip()
+    title = str(data.get('title') or '').strip() or None
+    task_id, task_err = _parse_optional_task_id(data.get('taskId'))
+
+    if task_err:
+        return jsonify({'message': task_err}), 400
+    if not instructions:
+        return jsonify({'message': 'Please provide bullet points or instructions for the AI Report Writer'}), 400
+    if len(instructions) > 4000:
+        return jsonify({'message': 'Instructions must be 4000 characters or fewer'}), 400
+    if title and len(title) > 255:
+        return jsonify({'message': 'Report title must be 255 characters or fewer'}), 400
+
+    task_row = None
+    if task_id is not None:
+        conn = None
+        cur = None
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            task_row = _fetch_task_by_id(cur, task_id)
+            if not task_row:
+                return jsonify({'message': 'Selected task not found'}), 404
+        except Exception as e:
+            print("DB Error loading task context for AI report:", type(e).__name__, e)
+            return jsonify({'message': 'Failed to load task context from database'}), 500
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+
+    result, err = _call_openai_report_writer(instructions=instructions, title=title, task_row=task_row)
+    if err:
+        message, status_code = err
+        return jsonify({'message': message}), status_code
+
+    return jsonify({
+        **result,
+        'taskContextUsed': bool(task_row),
+    }), 200
 
 
 if __name__ == '__main__':

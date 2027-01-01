@@ -111,8 +111,9 @@ export const updateStudentProfile = async (studentId: string, data: { email?: st
 };
 
 // Tasks API
-export const getTasks = async () => {
-  return fetchApi('/tasks');
+export const getTasks = async (includeCompleted = false) => {
+  const query = includeCompleted ? '?include_completed=true' : '';
+  return fetchApi(`/tasks${query}`);
 };
 
 export const createTask = async (taskData: { title: string; description: string; creditcoins: number; deadline?: string; createdby?: string }) => {
@@ -213,4 +214,54 @@ export const distributeCC = async (data: {
 
 export const getCCAllocationHistory = async () => {
   return fetchApi('/admin/cc-allocation-history');
+};
+
+export type StudentReport = {
+  reportId: number;
+  studentId: string;
+  taskId: number | null;
+  title: string;
+  content: string;
+  taskTitle?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+};
+
+export const getStudentReports = async (studentId: string) => {
+  return fetchApi(`/reports/student/${encodeURIComponent(studentId)}`);
+};
+
+export const getReport = async (reportId: number) => {
+  return fetchApi(`/reports/${reportId}`);
+};
+
+export const createReport = async (data: { title: string; content: string; taskId?: number | null }) => {
+  return fetchApi('/reports', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+};
+
+export const updateReport = async (reportId: number, data: { title: string; content: string; taskId?: number | null }) => {
+  return fetchApi(`/reports/${reportId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+};
+
+export const deleteReport = async (reportId: number) => {
+  return fetchApi(`/reports/${reportId}`, {
+    method: 'DELETE',
+  });
+};
+
+export const generateReportDraft = async (data: { instructions: string; taskId?: number | null; title?: string }) => {
+  return fetchApi('/reports/generate', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+};
+
+export const getStudentCalendar = async (studentId: string) => {
+  return fetchApi(`/calendar/student/${encodeURIComponent(studentId)}`);
 };

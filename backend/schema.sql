@@ -133,9 +133,22 @@ CREATE TABLE IF NOT EXISTS CcAllocationStudents (
     createdat TIMESTAMP DEFAULT NOW()
 );
 
+-- 9. Student Reports (owned by Student, optionally linked to Task)
+CREATE TABLE IF NOT EXISTS Reports (
+    reportid SERIAL PRIMARY KEY,
+    studentid VARCHAR(100) NOT NULL REFERENCES Student(studentid) ON DELETE CASCADE,
+    taskid INT REFERENCES Task(taskid) ON DELETE SET NULL,
+    title VARCHAR(255) NOT NULL,
+    content TEXT NOT NULL,
+    createdat TIMESTAMP DEFAULT NOW(),
+    updatedat TIMESTAMP DEFAULT NOW()
+);
+
 -- ---------------------------------------------------------
 -- Indexes for Performance & Scalability
 -- ---------------------------------------------------------
+CREATE INDEX IF NOT EXISTS idx_reports_studentid ON Reports(studentid);
+CREATE INDEX IF NOT EXISTS idx_reports_taskid ON Reports(taskid);
 CREATE INDEX IF NOT EXISTS idx_application_studentid ON Application(studentid);
 CREATE INDEX IF NOT EXISTS idx_application_taskid ON Application(taskid);
 CREATE INDEX IF NOT EXISTS idx_messages_sender_receiver ON Messages(senderid, receiverid);

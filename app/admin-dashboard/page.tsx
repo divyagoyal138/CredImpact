@@ -8,6 +8,7 @@ import AreaChart from '@/components/charts/AreaChart'
 import DonutChart from '@/components/charts/DonutChart'
 import BarChart from '@/components/charts/BarChart'
 import ExportDropdown from '@/components/analytics/ExportDropdown'
+import VoiceTextarea from '@/components/VoiceTextarea'
 
 type Task = {
   id: number
@@ -787,11 +788,13 @@ export default function AdminDashboard() {
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-muted-foreground mb-1">Description</label>
-                    <textarea
+                    <VoiceTextarea
                       placeholder="Provide details about requirements and event criteria..."
                       rows={2}
+                      compact
+                      ariaLabel="Inline task description"
                       value={inlineTaskData.description || ''}
-                      onChange={(e) => setInlineTaskData({ ...inlineTaskData, description: e.target.value })}
+                      onChange={(nextValue) => setInlineTaskData({ ...inlineTaskData, description: nextValue })}
                       className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
                     />
                   </div>
@@ -1303,11 +1306,12 @@ export default function AdminDashboard() {
                     </div>
                     <div>
                       <label className="block text-xs font-semibold uppercase text-muted-foreground mb-1">Description</label>
-                      <textarea
-                        value={newTask.description}
-                        onChange={(e) => setNewTask({ ...newTask, description: e.target.value })}
+                      <VoiceTextarea
+                        value={newTask.description || ''}
+                        onChange={(nextValue) => setNewTask({ ...newTask, description: nextValue })}
                         placeholder="Provide details about requirements and criteria"
                         rows={3}
+                        ariaLabel="Campus task description"
                         className="w-full rounded-lg border border-border bg-input px-3.5 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
                       />
                     </div>
@@ -1747,11 +1751,13 @@ export default function AdminDashboard() {
                       </div>
                       <div>
                         <label className="block text-[10px] font-bold uppercase text-muted-foreground mb-1">Description</label>
-                        <textarea
+                        <VoiceTextarea
                           placeholder="Provide details about requirements and event criteria..."
                           rows={2}
+                          compact
+                          ariaLabel="Inline event description"
                           value={inlineTaskData.description || ''}
-                          onChange={(e) => setInlineTaskData({ ...inlineTaskData, description: e.target.value })}
+                          onChange={(nextValue) => setInlineTaskData({ ...inlineTaskData, description: nextValue })}
                           className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
                         />
                       </div>
