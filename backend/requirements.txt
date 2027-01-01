@@ -39,3 +39,4 @@ werkzeug==3.0.1
 PyJWT==2.8.0
 gunicorn==21.2.0
 google-genai
+resend

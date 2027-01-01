@@ -12,6 +12,7 @@ from flask_cors import CORS
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from werkzeug.security import generate_password_hash, check_password_hash
+from email_service import send_task_applied_notification
 
 try:
     from google import genai
@@ -1188,8 +1189,60 @@ def apply_for_task():
         )
         new_app = cur.fetchone()
         conn.commit()
+
+        # Fetch notification metadata after commit so email lookup errors cannot affect the saved application
+        notification_info = None
+        try:
+            cur.execute(
+                '''
+                SELECT
+                    s.studentid,
+                    s.name AS student_name,
+                    s.email AS student_email,
+                    s.department AS student_department,
+                    t.taskid,
+                    t.title AS task_title,
+                    t.creditcoins AS task_creditcoins,
+                    t.deadline AS task_deadline,
+                    adm.name AS admin_name,
+                    adm.email AS admin_email
+                FROM Application a
+                JOIN Student s ON UPPER(a.studentid) = UPPER(s.studentid)
+                JOIN Task t ON a.taskid = t.taskid
+                LEFT JOIN Admin adm
+                  ON UPPER(t.createdby) = UPPER(adm.adminid)
+                  OR UPPER(t.createdby) = UPPER(adm.email)
+                WHERE a.applicationid = %s
+                LIMIT 1
+                ''',
+                (new_app['applicationid'],)
+            )
+            notification_info = cur.fetchone()
+        except Exception as lookup_err:
+            print("Notification metadata lookup error:", type(lookup_err).__name__)
+
         cur.close()
         conn.close()
+
+        if notification_info:
+            try:
+                send_task_applied_notification(
+                    admin_email=notification_info.get('admin_email'),
+                    admin_name=notification_info.get('admin_name'),
+                    student_id=notification_info.get('studentid') or new_app['studentid'],
+                    student_name=notification_info.get('student_name'),
+                    student_email=notification_info.get('student_email'),
+                    student_department=notification_info.get('student_department'),
+                    task_id=notification_info.get('taskid') or new_app['taskid'],
+                    task_title=notification_info.get('task_title'),
+                    task_creditcoins=notification_info.get('task_creditcoins'),
+                    task_deadline=format_date(notification_info.get('task_deadline')),
+                    application_id=new_app['applicationid'],
+                    application_status=new_app['status'],
+                    applied_date=format_date(new_app['applieddate']),
+                )
+            except Exception as email_err:
+                print("Task applied email notification error:", type(email_err).__name__)
 
         return jsonify({
             'success': True,
@@ -1202,6 +1255,15 @@ def apply_for_task():
                 'applieddate': format_date(new_app['applieddate'])
             }
         }), 201
+    except psycopg2.errors.UniqueViolation:
+        if 'conn' in locals() and conn:
+            conn.rollback()
+            conn.close()
+        return jsonify({
+            'success': False,
+            'alreadyApplied': True,
+            'message': 'You have already applied for this task.'
+        }), 409
     except Exception as e:
         print("DB Error apply_for_task:", e)
         return jsonify({'message': 'Failed to submit application'}), 500
