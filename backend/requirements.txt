@@ -24,7 +24,7 @@
 #
 # 3. Environment file:
 #    Copy backend/.env.example to backend/.env and fill in DB,
-#    JWT_SECRET, TWOFACTOR_API_KEY, and OPENAI_API_KEY values.
+#    JWT_SECRET, TWOFACTOR_API_KEY, and GEMINI_API_KEY values.
 #
 # 4. Frontend (run from project root):
 #    pnpm install   (or: npm install)
@@ -38,4 +38,4 @@ flask-cors==4.0.0
 werkzeug==3.0.1
 PyJWT==2.8.0
 gunicorn==21.2.0
-
+google-genai

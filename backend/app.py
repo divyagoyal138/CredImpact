@@ -3,7 +3,6 @@ import datetime
 import random
 import json
 import urllib.request
-import urllib.error
 import functools
 from urllib.parse import parse_qs, unquote, urlparse
 import jwt
@@ -14,7 +13,16 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from werkzeug.security import generate_password_hash, check_password_hash
 
-load_dotenv()
+try:
+    from google import genai
+    from google.genai import types as genai_types
+    from google.genai import errors as genai_errors
+except ImportError:
+    genai = None
+    genai_types = None
+    genai_errors = None
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 
 app = Flask(__name__)
 
@@ -1743,15 +1751,21 @@ def _fetch_task_by_id(cur, task_id):
     return cur.fetchone()
 
 
-def _call_openai_report_writer(instructions, title=None, task_row=None):
-    api_key = _clean_env('OPENAI_API_KEY')
-    if not api_key or api_key.startswith('your_'):
+def _call_gemini_report_writer(instructions, title=None, task_row=None):
+    if genai is None or genai_types is None or genai_errors is None:
         return None, (
-            'AI Report Writer is not configured. Set OPENAI_API_KEY in backend/.env on the server to enable report generation.',
+            'Google Gemini SDK (google-genai) is not installed on the server. Install backend/requirements.txt and restart Flask.',
             503
         )
 
-    model = _clean_env('OPENAI_MODEL', 'gpt-4o-mini') or 'gpt-4o-mini'
+    api_key = _clean_env('GEMINI_API_KEY')
+    if not api_key or api_key.startswith('your_'):
+        return None, (
+            'AI Report Writer is not configured. Set GEMINI_API_KEY in backend/.env on the server to enable report generation.',
+            503
+        )
+
+    model = _clean_env('GEMINI_MODEL', 'gemini-2.5-flash') or 'gemini-2.5-flash'
 
     system_prompt = (
         "You are an academic and campus-activity report writing assistant for CredImpact students. "
@@ -1786,54 +1800,57 @@ def _call_openai_report_writer(instructions, title=None, task_row=None):
         "Avoid Markdown bold/heading symbols like ### or ** so it reads cleanly inside a plain textarea."
     )
 
-    payload = json.dumps({
-        'model': model,
-        'messages': [
-            {'role': 'system', 'content': system_prompt},
-            {'role': 'user', 'content': "\n\n".join(user_parts)},
-        ],
-        'temperature': 0.4,
-        'max_tokens': 900,
-    }).encode('utf-8')
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=model,
+            contents="\n\n".join(user_parts),
+            config=genai_types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.4,
+                max_output_tokens=2048,
+            ),
+        )
+    except genai_errors.APIError as e:
+        code = getattr(e, 'code', None)
+        status_text = str(getattr(e, 'status', '') or '').upper()
+        api_message = str(getattr(e, 'message', '') or '')
+        print("Gemini API Error:", code, status_text)
 
-    req = urllib.request.Request(
-        'https://api.openai.com/v1/chat/completions',
-        data=payload,
-        headers={
-            'Authorization': f'Bearer {api_key}',
-            'Content-Type': 'application/json',
-        },
-        method='POST',
-    )
+        if code == 429 or 'RESOURCE_EXHAUSTED' in status_text:
+            return None, ('Gemini API rate limit or quota exceeded. Please try again shortly.', 429)
+        if code in (401, 403) or status_text in ('UNAUTHENTICATED', 'PERMISSION_DENIED'):
+            return None, (
+                'Gemini API key was rejected or lacks permission. Please verify GEMINI_API_KEY on the server.',
+                401 if code == 401 else 403
+            )
+        if code == 404 or 'NOT_FOUND' in status_text:
+            return None, (
+                f'Gemini model "{model}" was not found. Please verify GEMINI_MODEL on the server.',
+                502
+            )
+        if code == 400 and 'api key' in api_message.lower():
+            return None, (
+                'Gemini API key is invalid. Please verify GEMINI_API_KEY on the server.',
+                401
+            )
+        return None, ('Gemini API request failed. Please try again later.', 502)
+    except Exception as e:
+        print("Gemini Request Exception:", type(e).__name__)
+        return None, ('Failed to reach Google Gemini service. Please try again later.', 502)
 
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            body = json.loads(response.read().decode('utf-8'))
-        choices = body.get('choices') or []
-        if not choices or not choices[0].get('message', {}).get('content'):
-            return None, ('OpenAI returned an empty response. Please try again.', 502)
-        draft = choices[0]['message']['content'].strip()
-        return {'content': draft, 'draft': draft, 'model': body.get('model') or model}, None
-    except urllib.error.HTTPError as e:
-        err_msg = 'OpenAI API request failed.'
-        try:
-            err_body = json.loads(e.read().decode('utf-8'))
-            api_err = err_body.get('error', {}).get('message')
-            if api_err:
-                err_msg = f'OpenAI API error: {api_err}'
-        except Exception:
-            pass
-        print("OpenAI HTTP Error:", e.code)
-        status_code = 502 if e.code >= 500 else (401 if e.code == 401 else 502)
-        if e.code == 429:
-            status_code = 429
-            err_msg = 'OpenAI rate limit or quota exceeded. Please try again shortly.'
-        elif e.code == 401:
-            err_msg = 'OpenAI API key was rejected. Please verify OPENAI_API_KEY on the server.'
-        return None, (err_msg, status_code)
-    except Exception as e:
-        print("OpenAI Request Exception:", type(e).__name__, e)
-        return None, ('Failed to reach OpenAI service. Please try again later.', 502)
+        draft = (getattr(response, 'text', None) or '').strip()
+    except Exception:
+        draft = ''
+
+    if not draft:
+        return None, (
+            'Gemini returned an empty response (it may have been filtered or truncated). Please rephrase your notes and try again.',
+            502
+        )
+
+    return {'content': draft, 'draft': draft, 'model': model}, None
 
 
 @app.route('/api/reports/student/<student_id>', methods=['GET'])
@@ -2113,7 +2130,7 @@ def generate_report_draft(auth_user):
             if conn:
                 conn.close()
 
-    result, err = _call_openai_report_writer(instructions=instructions, title=title, task_row=task_row)
+    result, err = _call_gemini_report_writer(instructions=instructions, title=title, task_row=task_row)
     if err:
         message, status_code = err
         return jsonify({'message': message}), status_code

@@ -794,7 +794,7 @@ export default function AdminDashboard() {
                       compact
                       ariaLabel="Inline task description"
                       value={inlineTaskData.description || ''}
-                      onChange={(nextValue) => setInlineTaskData({ ...inlineTaskData, description: nextValue })}
+                      onChange={(nextValue) => setInlineTaskData((prev) => ({ ...prev, description: nextValue }))}
                       className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
                     />
                   </div>
@@ -1308,7 +1308,7 @@ export default function AdminDashboard() {
                       <label className="block text-xs font-semibold uppercase text-muted-foreground mb-1">Description</label>
                       <VoiceTextarea
                         value={newTask.description || ''}
-                        onChange={(nextValue) => setNewTask({ ...newTask, description: nextValue })}
+                        onChange={(nextValue) => setNewTask((prev) => ({ ...prev, description: nextValue }))}
                         placeholder="Provide details about requirements and criteria"
                         rows={3}
                         ariaLabel="Campus task description"
@@ -1757,7 +1757,7 @@ export default function AdminDashboard() {
                           compact
                           ariaLabel="Inline event description"
                           value={inlineTaskData.description || ''}
-                          onChange={(nextValue) => setInlineTaskData({ ...inlineTaskData, description: nextValue })}
+                          onChange={(nextValue) => setInlineTaskData((prev) => ({ ...prev, description: nextValue }))}
                           className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
                         />
                       </div>
