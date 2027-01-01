@@ -12,7 +12,7 @@ from flask_cors import CORS
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from werkzeug.security import generate_password_hash, check_password_hash
-from email_service import send_task_applied_notification
+from email_service import send_task_applied_notification, send_task_approved_notification
 
 try:
     from google import genai
@@ -1373,7 +1373,7 @@ def handle_admin_application_action():
         cur = conn.cursor(cursor_factory=RealDictCursor)
 
         cur.execute('''
-            SELECT a.applicationid, a.studentid, a.taskid, t.creditcoins
+            SELECT a.applicationid, a.studentid, a.taskid, a.status, t.creditcoins
             FROM Application a
             JOIN Task t ON a.taskid = t.taskid
             WHERE a.applicationid = %s
@@ -1385,6 +1385,7 @@ def handle_admin_application_action():
             conn.close()
             return jsonify({'message': 'Application not found'}), 404
 
+        previous_status = app_record.get('status')
         student_id = app_record['studentid']
         task_cc = app_record['creditcoins'] or 50
 
@@ -1414,8 +1415,67 @@ def handle_admin_application_action():
                 )
 
         conn.commit()
+
+        # Fetch approval email details after commit so lookup/email failures never undo approval
+        approval_info = None
+        should_notify_approved = (
+            status == 'Approved' and str(previous_status or '').strip().lower() != 'approved'
+        )
+        if should_notify_approved:
+            try:
+                cur.execute(
+                    '''
+                    SELECT
+                        a.applicationid,
+                        a.applieddate,
+                        s.studentid,
+                        s.name AS student_name,
+                        s.email AS student_email,
+                        t.taskid,
+                        t.title AS task_title,
+                        t.description AS task_description,
+                        t.creditcoins AS task_creditcoins,
+                        t.deadline AS task_deadline,
+                        t.department AS task_department,
+                        t.category AS task_category,
+                        adm.name AS admin_name
+                    FROM Application a
+                    JOIN Student s ON UPPER(a.studentid) = UPPER(s.studentid)
+                    JOIN Task t ON a.taskid = t.taskid
+                    LEFT JOIN Admin adm
+                      ON UPPER(t.createdby) = UPPER(adm.adminid)
+                      OR UPPER(t.createdby) = UPPER(adm.email)
+                    WHERE a.applicationid = %s
+                    LIMIT 1
+                    ''',
+                    (application_id,)
+                )
+                approval_info = cur.fetchone()
+            except Exception as lookup_err:
+                print("Approval notification metadata lookup error:", type(lookup_err).__name__)
+
         cur.close()
         conn.close()
+
+        if approval_info:
+            try:
+                send_task_approved_notification(
+                    student_email=approval_info.get('student_email'),
+                    student_name=approval_info.get('student_name'),
+                    student_id=approval_info.get('studentid') or student_id,
+                    task_id=approval_info.get('taskid') or app_record['taskid'],
+                    task_title=approval_info.get('task_title'),
+                    task_description=approval_info.get('task_description'),
+                    task_creditcoins=approval_info.get('task_creditcoins'),
+                    task_deadline=format_date(approval_info.get('task_deadline')),
+                    task_department=approval_info.get('task_department'),
+                    task_category=approval_info.get('task_category'),
+                    application_id=approval_info.get('applicationid') or application_id,
+                    applied_date=format_date(approval_info.get('applieddate')),
+                    approved_by=approval_info.get('admin_name'),
+                )
+            except Exception as email_err:
+                print("Task approved email notification error:", type(email_err).__name__)
 
         return jsonify({
             'message': f'Application {status.lower()} successfully',

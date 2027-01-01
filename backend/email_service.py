@@ -149,3 +149,98 @@ def send_task_applied_notification(
         html_body=html_body,
         text_body=text_body,
     )
+
+
+def send_task_approved_notification(
+    student_email,
+    student_name=None,
+    student_id=None,
+    task_id=None,
+    task_title=None,
+    task_description=None,
+    task_creditcoins=None,
+    task_deadline=None,
+    task_department=None,
+    task_category=None,
+    application_id=None,
+    applied_date=None,
+    approved_by=None,
+):
+    """
+    Send a Task Approved Notification email to the student (or
+    RESEND_TEST_TO_EMAIL when testing on Resend's sandbox sender).
+    """
+    test_override = _clean_env('RESEND_TEST_TO_EMAIL')
+    recipient = test_override or (student_email or '').strip()
+
+    safe_task_title = task_title or f'Task #{task_id}'
+    safe_student_name = student_name or student_id or 'Student'
+    subject = f'Task Approved: {safe_task_title}'
+
+    details = [
+        ('Application ID', f'#{application_id}' if application_id is not None else 'N/A'),
+        ('Status', 'Approved'),
+        ('Task', f'{safe_task_title} (ID: {task_id})' if task_id is not None else safe_task_title),
+    ]
+    if task_description:
+        details.append(('Task Description', task_description))
+    if task_department:
+        details.append(('Department', task_department))
+    if task_category:
+        details.append(('Category', task_category))
+    if task_creditcoins is not None:
+        details.append(('Credit Coins', f'{task_creditcoins} CC'))
+    if task_deadline:
+        details.append(('Task Deadline', str(task_deadline)))
+    if applied_date:
+        details.append(('Applied On', applied_date))
+    if approved_by:
+        details.append(('Approved By', approved_by))
+
+    text_lines = [
+        f'Hello {safe_student_name},',
+        '',
+        f'Good news! Your application for "{safe_task_title}" has been approved.',
+        '',
+        'Task & Application Details:',
+    ]
+    for label, value in details:
+        text_lines.append(f'- {label}: {value}')
+    if test_override and student_email and test_override.lower() != student_email.strip().lower():
+        text_lines.extend(['', f'(Test mode routing: intended student email is {student_email})'])
+    text_lines.extend(['', 'Log in to CredImpact to view the task and chat with your admin.'])
+    text_body = '\n'.join(text_lines)
+
+    rows_html = ''.join(
+        f'<tr>'
+        f'<td style="padding:6px 12px 6px 0;color:#555;font-weight:600;vertical-align:top;white-space:nowrap;">{html.escape(str(label))}</td>'
+        f'<td style="padding:6px 0;color:#111;">{html.escape(str(value))}</td>'
+        f'</tr>'
+        for label, value in details
+    )
+    test_note_html = ''
+    if test_override and student_email and test_override.lower() != student_email.strip().lower():
+        test_note_html = (
+            f'<p style="margin:12px 0 0;font-size:12px;color:#666;">'
+            f'Test mode routing: intended student email is {html.escape(student_email)}.</p>'
+        )
+
+    html_body = (
+        f'<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#111;line-height:1.5;">'
+        f'<h2 style="margin:0 0 12px;font-size:18px;">Task Application Approved</h2>'
+        f'<p style="margin:0 0 12px;">Hello {html.escape(safe_student_name)},</p>'
+        f'<p style="margin:0 0 16px;">Your application for <strong>{html.escape(safe_task_title)}</strong> '
+        f'has been <strong>approved</strong>.</p>'
+        f'<table style="border-collapse:collapse;font-size:14px;width:100%;">{rows_html}</table>'
+        f'{test_note_html}'
+        f'<p style="margin:18px 0 0;font-size:13px;color:#555;">'
+        f'Log in to CredImpact to view your approved task details and coordinate with your admin.</p>'
+        f'</div>'
+    )
+
+    return send_email(
+        to_email=recipient,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+    )
